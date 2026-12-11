@@ -3,8 +3,7 @@ import path from 'path';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'child_process';
 import { randomBytes } from 'crypto';
 import { appendAuditEvent, createAuditEvent } from './audit';
-import { workspaceManager } from './workspaceManager';
-import { resolvePersistenceDataDir } from './persistence';
+import { cryptoLedgerEnv, cryptoRuntimeDir, resolvePersistenceDataDir } from './runtimePaths';
 import { resolveEdithCryptoPython } from '../../scripts/edith-crypto-python.mjs';
 
 export interface CryptoAgentStatus {
@@ -29,7 +28,17 @@ export interface CryptoAgentStatus {
   errorCode?: 'resource_missing' | 'runtime_missing' | 'dependency_missing' | 'service_unavailable';
 }
 
-const DASHBOARD_URL = process.env.EDITH_CRYPTO_SERVICE_URL || process.env.EDITH_CRYPTO_DASHBOARD_URL || 'http://localhost:5000';
+function dashboardUrl(): string {
+  const port = process.env.CRYPTO_PORT || '5000';
+  const value = process.env.EDITH_CRYPTO_SERVICE_URL || process.env.EDITH_CRYPTO_DASHBOARD_URL || `http://127.0.0.1:${port}`;
+  const url = new URL(value);
+  if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Crypto service URL must point to a local loopback origin.');
+  }
+  return url.origin;
+}
+export const DASHBOARD_URL = dashboardUrl();
 
 const REQUIRED_CRYPTO_RESOURCES = [
   'run_agent.py',
@@ -55,49 +64,12 @@ function hasCompleteCryptoManifest(candidate: string): boolean {
   });
 }
 
-function resolveCryptoProjectPath(): string {
-  // An explicitly configured resource tree must pass its own manifest; do not
-  // conceal stale packaged resources by substituting the development tree.
-  if (process.env.EDITH_CRYPTO_RESOURCE_DIR?.trim()) return path.resolve(process.env.EDITH_CRYPTO_RESOURCE_DIR);
-  const packagedResourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  const candidates = [
-    process.env.EDITH_CRYPTO_RESOURCE_DIR,
-    process.env.EDITH_CRYPTO_PROJECT_PATH,
-    process.env.EDITH_APP_RESOURCE_DIR ? path.join(process.env.EDITH_APP_RESOURCE_DIR, 'crypto') : undefined,
-    packagedResourcesPath ? path.join(packagedResourcesPath, 'crypto') : undefined,
-    path.join(process.cwd(), 'resources', 'crypto'),
-    !isPackagedRuntime() ? path.join(process.cwd(), 'crypto') : undefined,
-  ].filter((candidate): candidate is string => Boolean(candidate?.trim()))
-    .map((candidate) => path.resolve(candidate));
-  const uniqueCandidates = [...new Set(candidates)];
-  return uniqueCandidates.find(hasCompleteCryptoManifest)
-    ?? uniqueCandidates[0]
-    ?? path.resolve(process.cwd(), 'crypto');
-}
-
-const PROJECT_PATH = resolveCryptoProjectPath();
+const PROJECT_PATH = path.resolve(
+  process.env.EDITH_CRYPTO_RESOURCE_DIR?.trim() || process.env.EDITH_CRYPTO_PROJECT_PATH?.trim() || 'crypto',
+);
 const SCRIPT_PATH = path.join(PROJECT_PATH, 'run_agent.py');
-const RUNTIME_DATA_PATH = path.resolve(process.env.EDITH_CRYPTO_RUNTIME_DATA_DIR
-  || path.join(workspaceManager.getResolvedPaths()?.dataPath ?? path.join(process.cwd(), '.edith'), 'crypto'));
-const LOG_PATH = process.env.EDITH_CRYPTO_LOG_PATH
-  || path.join(workspaceManager.getResolvedPaths()?.logsPath ?? RUNTIME_DATA_PATH, 'crypto', 'edith-autostart.log');
-
-function isPackagedRuntime(): boolean {
-  return process.env.EDITH_PACKAGED === 'true'
-    || Boolean(process.env.EDITH_APP_RESOURCE_DIR)
-    || Boolean((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath);
-}
-
-function resolvePythonPath(): string {
-  const resourceRoot = process.env.EDITH_APP_RESOURCE_DIR
-    || (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  return resolveEdithCryptoPython(process.cwd(), {
-    ...process.env,
-    EDITH_PACKAGED: isPackagedRuntime() ? 'true' : 'false',
-    EDITH_CRYPTO_RESOURCE_DIR: PROJECT_PATH,
-    EDITH_APP_RESOURCE_DIR: resourceRoot,
-  });
-}
+const RUNTIME_DATA_PATH = cryptoRuntimeDir();
+const LOG_PATH = process.env.EDITH_CRYPTO_LOG_PATH || path.join(RUNTIME_DATA_PATH, 'edith-autostart.log');
 
 export class CryptoService {
   private child?: ChildProcessWithoutNullStreams;
@@ -105,17 +77,35 @@ export class CryptoService {
   private lastExit?: CryptoAgentStatus['lastExit'];
   private shutdownHooksRegistered = false;
   private internalToken?: string;
+  private verifiedPythonPath?: string;
 
   internalRequestHeaders(): Record<string, string> {
-    return this.internalToken ? { 'X-EDITH-Internal-Token': this.internalToken } : {};
+    const token = this.internalToken || process.env.EDITH_CRYPTO_INTERNAL_TOKEN;
+    return token ? { 'X-EDITH-Internal-Token': token } : {};
   }
 
   async status(): Promise<CryptoAgentStatus> {
+    if (!this.verifiedPythonPath) this.verifyPython();
+    return this.readServiceStatus();
+  }
+
+  private verifyPython(): void {
+    try {
+      this.verifiedPythonPath = resolveEdithCryptoPython(process.cwd(), {
+        ...process.env,
+        EDITH_CRYPTO_RESOURCE_DIR: PROJECT_PATH,
+      });
+    } catch {
+      this.verifiedPythonPath = undefined;
+    }
+  }
+
+  private async readServiceStatus(): Promise<CryptoAgentStatus> {
     const base = this.baseStatus();
     if (!hasCompleteCryptoManifest(PROJECT_PATH)) {
       return { ...base, healthy: false, error: 'Crypto runtime resources are incomplete or unavailable.', errorCode: 'resource_missing' };
     }
-    if (base.errorCode === 'runtime_missing') return base;
+    // A separately launched local service has its own Python environment.
     try {
       const healthResponse = await this.fetchWithTimeout(`${DASHBOARD_URL}/api/health`);
       const health = healthResponse.ok ? await healthResponse.json() : undefined;
@@ -126,30 +116,30 @@ export class CryptoService {
         health,
         runtime: healthRecord.runtime,
         obsidian: healthRecord.obsidian,
-        error: healthResponse.ok ? undefined : `Crypto health check failed: ${healthResponse.status}`,
+        errorCode: healthResponse.ok ? undefined : base.errorCode,
+        error: healthResponse.ok ? undefined : base.error ?? `Crypto health check failed: ${healthResponse.status}`,
       };
     } catch (error) {
       return {
         ...base,
         healthy: false,
-        error: this.readableConnectionError(error),
+        error: base.error ?? this.readableConnectionError(error),
       };
     }
   }
 
   async start(reason = 'EDITH server startup'): Promise<CryptoAgentStatus> {
-    const current = await this.status();
+    const current = await this.readServiceStatus();
     if (current.healthy || this.child) {
       return current;
     }
     if (!hasCompleteCryptoManifest(PROJECT_PATH)) {
       return { ...current, error: 'Crypto runtime resources are incomplete or unavailable.', errorCode: 'resource_missing' };
     }
-    let pythonPath: string;
-    try {
-      pythonPath = resolvePythonPath();
-    } catch {
-      return { ...current, error: 'Vetted Crypto Python runtime is unavailable.', errorCode: 'runtime_missing' };
+    this.verifyPython();
+    const pythonPath = this.verifiedPythonPath;
+    if (!pythonPath) {
+      return { ...current, pythonPath: '', error: 'Vetted Crypto Python runtime is unavailable.', errorCode: 'runtime_missing' };
     }
     const dependencyProbe = spawnSync(pythonPath, [
       '-I', '-B', '-c', 'import flask, ccxt, pandas, requests, dotenv, feedparser',
@@ -157,11 +147,6 @@ export class CryptoService {
     if (dependencyProbe.error || dependencyProbe.status !== 0) {
       return { ...current, pythonPath, error: 'Crypto Python dependencies are unavailable.', errorCode: 'dependency_missing' };
     }
-    const obsidianVaultPath = workspaceManager.getResolvedPaths()?.obsidianVaultPath
-      || process.env.OBSIDIAN_VAULT_PATH
-      || process.env.EDITH_OBSIDIAN_VAULT_PATH
-      || '';
-
     fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
     const out = fs.createWriteStream(LOG_PATH, { flags: 'a' });
     out.write(`\n[${new Date().toISOString()}] Starting crypto agent: ${reason}\n`);
@@ -172,6 +157,7 @@ export class CryptoService {
       windowsHide: true,
       env: {
         ...process.env,
+        ...cryptoLedgerEnv(PROJECT_PATH, 'managed'),
         PYTHONUNBUFFERED: '1',
         PYTHONUTF8: '1',
         PYTHONIOENCODING: 'utf-8',
@@ -201,8 +187,7 @@ export class CryptoService {
         JEV_MODEL: process.env.JEV_MODEL || 'jev-1.13.0',
         JEV_API_STYLE: process.env.JEV_API_STYLE || 'typesafe',
         EDITH_CRYPTO_INTERNAL_TOKEN: internalToken,
-        EDITH_OBSIDIAN_VAULT_PATH: obsidianVaultPath,
-        OBSIDIAN_VAULT_PATH: obsidianVaultPath,
+        CRYPTO_PORT: new URL(DASHBOARD_URL).port || (new URL(DASHBOARD_URL).protocol === 'https:' ? '443' : '80'),
       },
     });
     this.internalToken = internalToken;
@@ -246,7 +231,7 @@ export class CryptoService {
     let current = await this.status();
     if (!current.healthy) {
       current = await this.start(reason);
-      await this.waitForServiceReady();
+      if (!current.healthy) return current;
     }
     const response = await this.fetchWithTimeout(`${DASHBOARD_URL}/api/crypto/start-observer`, {
       method: 'POST',
@@ -285,25 +270,18 @@ export class CryptoService {
   }
 
   private baseStatus(): CryptoAgentStatus {
-    let pythonPath = '';
-    let runtimeError: CryptoAgentStatus['errorCode'];
-    try {
-      pythonPath = resolvePythonPath();
-    } catch {
-      runtimeError = 'runtime_missing';
-    }
     return {
       dashboardUrl: DASHBOARD_URL,
       projectPath: PROJECT_PATH,
       healthy: false,
       managedProcessRunning: Boolean(this.child),
       autoStartEnabled: process.env.EDITH_CRYPTO_AUTOSTART === 'true',
-      pythonPath,
+      pythonPath: this.verifiedPythonPath ?? '',
       scriptPath: SCRIPT_PATH,
       logPath: LOG_PATH,
       startedAt: this.startedAt,
       lastExit: this.lastExit,
-      ...(runtimeError ? { errorCode: runtimeError, error: 'Vetted Crypto Python runtime is unavailable.' } : {}),
+      ...(!this.verifiedPythonPath ? { errorCode: 'runtime_missing' as const, error: 'Vetted Crypto Python runtime is unavailable.' } : {}),
     };
   }
 
@@ -324,7 +302,7 @@ export class CryptoService {
       if (init?.method && !['GET', 'HEAD', 'OPTIONS'].includes(init.method.toUpperCase())) {
         for (const [name, value] of Object.entries(this.internalRequestHeaders())) headers.set(name, value);
       }
-      return await fetch(url, { ...init, headers, signal: controller.signal });
+      return await fetch(url, { ...init, headers, signal: controller.signal, redirect: 'error' });
     } finally {
       clearTimeout(timeoutId);
     }

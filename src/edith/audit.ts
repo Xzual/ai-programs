@@ -1,23 +1,28 @@
-import type { EdithAuditEvent } from './core';
-import { getEdithPersistenceStore } from './persistence';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolvePersistenceDataDir } from './runtimePaths';
 
-export function createAuditEvent(params: Omit<EdithAuditEvent, 'id' | 'timestamp'>): EdithAuditEvent {
-  return {
-    ...params,
-    id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    timestamp: new Date().toISOString(),
-  };
+export type EdithRiskLevel = 0 | 1 | 2 | 3 | 4 | 5;
+interface AuditEvent {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  toolId: string;
+  target?: string;
+  authorization: 'allowed' | 'denied';
+  riskLevel: EdithRiskLevel;
+  result: 'success' | 'error' | 'denied';
+  message?: string;
 }
 
-export function appendAuditEvent(event: EdithAuditEvent): void {
-  getEdithPersistenceStore().appendAuditEvent(event);
+export function createAuditEvent(input: Omit<AuditEvent, 'id' | 'timestamp'>): AuditEvent {
+  return { ...input, id: randomUUID(), timestamp: new Date().toISOString() };
 }
 
-export function getAuditLogPath(): string {
-  const paths = getEdithPersistenceStore().getPaths();
-  return paths.sqliteFile ?? paths.legacyAuditFile;
-}
-
-export function readRecentAuditEvents(limit = 100): EdithAuditEvent[] {
-  return getEdithPersistenceStore().readRecentAuditEvents(limit);
+export function appendAuditEvent(event: AuditEvent): void {
+  const dir = resolvePersistenceDataDir();
+  fs.mkdirSync(dir, { recursive: true });
+  fs.appendFileSync(path.join(dir, 'audit.log.jsonl'), JSON.stringify(event) + '\n', { mode: 0o600 });
 }

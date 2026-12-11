@@ -7,7 +7,6 @@ const SESSION_COOKIE = "edith_owner_session";
 const CSRF_HEADER = "x-edith-csrf-token";
 const DEFAULT_TTL_MS = 8 * 60 * 60 * 1000;
 const sessions = new Map<string, StoredOwnerSession>();
-const invalidationListeners = new Set<(event: OwnerSessionInvalidationEvent) => void>();
 let ownerBootstrapConsumed = false;
 
 interface StoredOwnerSession {
@@ -25,38 +24,6 @@ export interface OwnerSessionContext {
   csrfToken: string;
   createdAt: number;
   expiresAt: number;
-}
-
-export interface OwnerSessionInvalidationEvent {
-  bindingId: string;
-  reason: "logout" | "rotated" | "expired";
-  occurredAt: string;
-}
-
-export function onOwnerSessionInvalidated(listener: (event: OwnerSessionInvalidationEvent) => void): () => void {
-  invalidationListeners.add(listener);
-  return () => invalidationListeners.delete(listener);
-}
-
-export function ownerSessionBindingActive(bindingId: string): boolean {
-  for (const session of [...sessions.values()]) {
-    if (session.expiresAt <= Date.now()) {
-      invalidateSession(session, "expired");
-      continue;
-    }
-    if (session.bindingId === bindingId) return true;
-  }
-  return false;
-}
-
-function invalidateSession(session: StoredOwnerSession, reason: OwnerSessionInvalidationEvent["reason"]): boolean {
-  sessions.delete(session.sessionHash);
-  const event = { bindingId: session.bindingId, reason, occurredAt: new Date().toISOString() };
-  let complete = true;
-  for (const listener of invalidationListeners) {
-    try { listener(event); } catch { complete = false; }
-  }
-  return complete;
 }
 
 function ttlMs(): number {
@@ -77,7 +44,7 @@ function safeEqual(left: string, right: string): boolean {
 function cookieValue(req: IncomingMessage): string | undefined {
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const [name, ...value] = part.trim().split("=");
-    if (name === SESSION_COOKIE) return decodeURIComponent(value.join("="));
+    if (name === SESSION_COOKIE) return value.join("=");
   }
   return undefined;
 }
@@ -113,7 +80,7 @@ function readSession(req: Request): StoredOwnerSession | undefined {
   const stored = sessions.get(hash(raw));
   if (!stored) return undefined;
   if (stored.expiresAt <= Date.now()) {
-    invalidateSession(stored, "expired");
+    sessions.delete(stored.sessionHash);
     return undefined;
   }
   return stored;
@@ -158,23 +125,6 @@ function clearSessionCookie(req: Request, res: Response): void {
 export function getOwnerSession(req: Request): OwnerSessionContext | undefined {
   const session = readSession(req);
   if (!session) return undefined;
-  return {
-    actor: session.actor,
-    bindingId: session.bindingId,
-    csrfToken: session.csrfToken,
-    createdAt: session.createdAt,
-    expiresAt: session.expiresAt,
-  };
-}
-
-export function getSoleActiveOwnerSession(): OwnerSessionContext | undefined {
-  const active: StoredOwnerSession[] = [];
-  for (const session of [...sessions.values()]) {
-    if (session.expiresAt <= Date.now()) invalidateSession(session, "expired");
-    else active.push(session);
-  }
-  if (active.length !== 1) return undefined;
-  const session = active[0];
   return {
     actor: session.actor,
     bindingId: session.bindingId,
@@ -243,15 +193,7 @@ export function createOwnerSessionRouter(): Router {
     }
 
     // Rotate every successful login so old browser sessions cannot be replayed.
-    let invalidationComplete = true;
-    for (const session of [...sessions.values()]) {
-      if (!invalidateSession(session, "rotated")) invalidationComplete = false;
-    }
-    if (!invalidationComplete) {
-      clearSessionCookie(req, res);
-      reject(req, res, 503, "owner_invalidation_incomplete", "Owner session removed; mobile authority cleanup is incomplete.");
-      return;
-    }
+    sessions.clear();
     const sessionId = crypto.randomBytes(32).toString("base64url");
     const now = Date.now();
     const stored: StoredOwnerSession = {
@@ -302,16 +244,8 @@ export function createOwnerSessionRouter(): Router {
 
   router.delete("/api/security/session", ...requireProtectedMutation, (req, res) => {
     const raw = cookieValue(req);
-    let invalidationComplete = true;
-    if (raw) {
-      const session = sessions.get(hash(raw));
-      if (session) invalidationComplete = invalidateSession(session, "logout");
-    }
+    if (raw) sessions.delete(hash(raw));
     clearSessionCookie(req, res);
-    if (!invalidationComplete) {
-      reject(req, res, 503, "owner_invalidation_incomplete", "Owner session removed; mobile authority cleanup is incomplete.");
-      return;
-    }
     res.json({ success: true });
   });
 

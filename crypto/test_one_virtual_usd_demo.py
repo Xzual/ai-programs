@@ -1,19 +1,31 @@
-"""Bounded stdlib-only tests, requiring the explicitly staged public module tree."""
+"""Test the virtual USD profile using only staged ledger modules and disposable data."""
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
 import sqlite3
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-ARTIFACT = Path(__file__).resolve().parents[1] / 'artifacts/ngrok-demo-20261018/chat7/one-virtual-usd-test'
-STAGED = Path(os.environ['EDITH_VUSD_STAGED_SRC']).resolve()
-ROOT = ARTIFACT / 'runtime'
-if STAGED != (ARTIFACT / 'resource/src').resolve():
-    raise RuntimeError('Only the exact owned staged source tree is permitted')
-ROOT.mkdir(parents=True, exist_ok=True)
+MODULES = ('config', 'demo_migration', 'demo_portfolio', 'demo_safety', 'obsidian_path', 'price_freshness')
+SOURCE = Path(__file__).resolve().parent / 'src'
+TEMP = tempfile.TemporaryDirectory(prefix='crypto-vusd-')
+STAGED = Path(TEMP.name) / 'resource' / 'src'
+STAGED.mkdir(parents=True)
+for module in MODULES:
+    copyfile(SOURCE / f'{module}.py', STAGED / f'{module}.py')
+ROOT = Path(TEMP.name) / 'runtime'
+ROOT.mkdir()
+os.environ.update(
+    EDITH_CRYPTO_RESOURCE_DIR=str(STAGED.parent),
+    EDITH_CRYPTO_RUNTIME_DATA_DIR=str(ROOT),
+    EDITH_CRYPTO_GLOBAL_KILL_SWITCH_PATH=str(ROOT / 'global-kill.json'),
+    EDITH_CRYPTO_LOCAL_KILL_SWITCH_PATH=str(ROOT / 'local-kill.json'),
+    CRYPTO_STARTING_BALANCE='10000',
+)
 NETWORK_EVENTS = []
 
 
@@ -137,7 +149,7 @@ class OneVirtualUsdTests(unittest.TestCase):
 
     def test_no_network_and_public_import_closure(self):
         self.assertEqual(NETWORK_EVENTS, [])
-        for name in ('config', 'demo_migration', 'demo_portfolio', 'demo_safety', 'obsidian_path', 'price_freshness'):
+        for name in MODULES:
             self.assertEqual(Path(sys.modules[name].__file__).resolve().parent, STAGED)
 
 

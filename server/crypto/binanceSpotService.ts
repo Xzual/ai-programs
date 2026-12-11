@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { killSwitchService } from "../../src/edith/killSwitch";
-import { workspaceManager } from "../../src/edith/workspaceManager";
+import { cryptoRuntimeDir } from "../../src/edith/runtimePaths";
 
 export const DEFAULT_BINANCE_SPOT_WATCHLIST = [
   "BTCUSDT", "ETHUSDT", "BNBUSDT", "XRPUSDT", "SOLUSDT",
@@ -26,9 +26,7 @@ export class BinanceSpotService {
   constructor(private readonly fetchImpl: typeof fetch = fetch) {}
 
   private localKillPath(): string {
-    const runtimeRoot = process.env.EDITH_CRYPTO_RUNTIME_DATA_DIR
-      || path.join(workspaceManager.getPersistenceDataDir(), "crypto");
-    return path.join(runtimeRoot, "kill-switch.json");
+    return path.join(cryptoRuntimeDir(), "kill-switch.json");
   }
 
   private localKillActive(): boolean {

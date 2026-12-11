@@ -395,7 +395,7 @@ def api_crypto_status():
         "jev": jev_adapter.status(),
         "jevLoop": jev_loop_controller.status(),
         "features": {
-            "obsidian": "enabled" if CONFIG.CRYPTO_OBSIDIAN_ENABLED else "disabled",
+            "obsidian": "disabled",
             "learning": "enabled" if CONFIG.CRYPTO_LEARNING_ENABLED else "disabled",
             "news": "enabled" if CONFIG.CRYPTO_NEWS_ENABLED else "disabled",
             "ollama": "enabled" if CONFIG.CRYPTO_OLLAMA_ENABLED else "disabled",

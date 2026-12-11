@@ -1,15 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { appendAuditEvent, createAuditEvent } from './audit';
-import { getEdithPersistenceStore } from './persistence';
+import { resolvePersistenceDataDir } from './runtimePaths';
+import { randomUUID } from 'node:crypto';
 
-export type KillSwitchCapability =
-  | 'task_creation'
-  | 'tool_execution'
-  | 'browser_control'
-  | 'computer_control'
-  | 'trading_execution'
-  | 'proactive_tasks';
+export type KillSwitchCapability = 'trading_execution';
 
 export interface KillSwitchState {
   active: boolean;
@@ -21,38 +16,13 @@ export interface KillSwitchState {
   disabledCapabilities: KillSwitchCapability[];
 }
 
-export class KillSwitchActiveError extends Error {
-  constructor(
-    message: string,
-    public readonly state: KillSwitchState,
-    public readonly capability: KillSwitchCapability
-  ) {
-    super(message);
-    this.name = 'KillSwitchActiveError';
-  }
-}
-
-const DEFAULT_DISABLED_CAPABILITIES: KillSwitchCapability[] = [
-  'task_creation',
-  'tool_execution',
-  'browser_control',
-  'computer_control',
-  'trading_execution',
-  'proactive_tasks',
-];
+const DEFAULT_DISABLED_CAPABILITIES: KillSwitchCapability[] = ['trading_execution'];
 
 const DEFAULT_STATE: KillSwitchState = {
   active: false,
   reason: '',
   disabledCapabilities: DEFAULT_DISABLED_CAPABILITIES,
 };
-
-const activationListeners = new Set<(state: KillSwitchState) => void>();
-
-export function onKillSwitchActivated(listener: (state: KillSwitchState) => void): () => void {
-  activationListeners.add(listener);
-  return () => activationListeners.delete(listener);
-}
 
 export class KillSwitchService {
   status(): KillSwitchState {
@@ -68,8 +38,7 @@ export class KillSwitchService {
       disabledCapabilities: DEFAULT_DISABLED_CAPABILITIES,
     };
     this.writeState(state);
-    this.audit('kill_switch.activate', actor, state, 'Kill switch activated.');
-    for (const listener of activationListeners) listener(state);
+    this.audit('kill_switch.activate', actor, 'Kill switch activated.');
     return state;
   }
 
@@ -83,16 +52,8 @@ export class KillSwitchService {
       disabledCapabilities: DEFAULT_DISABLED_CAPABILITIES,
     };
     this.writeState(state);
-    this.audit('kill_switch.deactivate', actor, state, 'Kill switch deactivated.');
+    this.audit('kill_switch.deactivate', actor, 'Kill switch deactivated.');
     return state;
-  }
-
-  assertAllowed(capability: KillSwitchCapability, actor = 'local-user'): void {
-    const state = this.readState();
-    if (!state.active || !state.disabledCapabilities.includes(capability)) return;
-    const message = `EDITH kill switch is active; ${capability} is disabled. Reason: ${state.reason}`;
-    this.audit('kill_switch.block', actor, state, message);
-    throw new KillSwitchActiveError(message, state, capability);
   }
 
   private readState(): KillSwitchState {
@@ -101,39 +62,43 @@ export class KillSwitchService {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<KillSwitchState>;
       return {
-        active: Boolean(parsed.active),
+        active: typeof parsed.active === 'boolean' ? parsed.active : true,
         reason: String(parsed.reason ?? ''),
         activatedAt: parsed.activatedAt,
         activatedBy: parsed.activatedBy,
         deactivatedAt: parsed.deactivatedAt,
         deactivatedBy: parsed.deactivatedBy,
-        disabledCapabilities: Array.isArray(parsed.disabledCapabilities) && parsed.disabledCapabilities.length > 0
-          ? parsed.disabledCapabilities
-          : DEFAULT_DISABLED_CAPABILITIES,
+        disabledCapabilities: DEFAULT_DISABLED_CAPABILITIES,
       };
     } catch {
-      return DEFAULT_STATE;
+      return { ...DEFAULT_STATE, active: true, reason: 'Unreadable stop file.' };
     }
   }
 
   private writeState(state: KillSwitchState): void {
     const file = this.stateFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(state, null, 2), 'utf8');
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(state, null, 2), { mode: 0o600, flag: 'wx' });
+      fs.renameSync(temporary, file);
+    } finally {
+      if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+    }
   }
 
   private stateFile(): string {
-    return path.join(getEdithPersistenceStore().getPaths().dataDir, 'kill-switch.json');
+    return path.join(resolvePersistenceDataDir(), 'kill-switch.json');
   }
 
-  private audit(action: string, actor: string, state: KillSwitchState, message: string): void {
+  private audit(action: string, actor: string, message: string): void {
     appendAuditEvent(createAuditEvent({
       actor,
       action,
       toolId: 'kill_switch',
-      authorization: action === 'kill_switch.block' ? 'denied' : 'allowed',
+      authorization: 'allowed',
       riskLevel: 5,
-      result: action === 'kill_switch.block' ? 'denied' : 'success',
+      result: 'success',
       message,
     }));
   }

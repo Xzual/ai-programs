@@ -1,6 +1,4 @@
-import crypto from 'crypto';
 import path from 'path';
-import type { KnowledgeGraphNodeType, KnowledgeGraphRelationshipType } from './core';
 
 export interface ParsedObsidianDocument {
   title: string;
@@ -10,30 +8,8 @@ export interface ParsedObsidianDocument {
   aliases: string[];
   wikilinks: string[];
   attachments: string[];
-  nodeType: KnowledgeGraphNodeType;
-  relationships: Array<{ targetTitle: string; type: KnowledgeGraphRelationshipType; evidence: string }>;
-}
-
-const REQUIRED_FOLDERS = [
-  'Projects',
-  'People',
-  'Organizations',
-  'Research',
-  'Tasks',
-  'Decisions',
-  'Workflows',
-  'Computer Use',
-  'Voice',
-  'System',
-  'Meetings',
-  'Trading',
-  'Memory',
-  'Conversations',
-  'Attachments',
-];
-
-export function requiredObsidianFolders(): string[] {
-  return [...REQUIRED_FOLDERS];
+  nodeType: string;
+  relationships: Array<{ sourceTitle?: string; targetTitle: string; type: 'references' | 'relatedTo'; evidence: string }>;
 }
 
 export function normalizeKnowledgeTitle(value: string): string {
@@ -57,11 +33,7 @@ export function slugifyKnowledgeId(value: string): string {
     .replace(/^-+|-+$/g, '') || 'untitled';
 }
 
-export function hashContent(content: string): string {
-  return crypto.createHash('sha256').update(content).digest('hex');
-}
-
-export function inferNodeType(relativePath: string, properties: Record<string, unknown>): KnowledgeGraphNodeType {
+export function inferNodeType(relativePath: string, properties: Record<string, unknown>): string {
   const explicit = String(properties.edith_type ?? properties.type ?? '').trim();
   if (isKnowledgeGraphNodeType(explicit)) return explicit;
   const folder = relativePath.split(/[\\/]/)[0];
@@ -73,13 +45,13 @@ export function inferNodeType(relativePath: string, properties: Record<string, u
   if (folder === 'Workflows') return 'Automation';
   if (folder === 'Computer Use' || folder === 'Voice' || folder === 'System') return 'System';
   if (folder === 'Conversations') return 'Conversation';
-  if (folder === 'Trading') return 'Trade';
+  if (folder === 'Trading' || folder === 'Crypto') return 'Trade';
   if (folder === 'Memory') return 'Memory';
   if (folder === 'Attachments') return 'File';
   return 'Note';
 }
 
-function isKnowledgeGraphNodeType(value: string): value is KnowledgeGraphNodeType {
+function isKnowledgeGraphNodeType(value: string): boolean {
   return [
     'Person',
     'Organization',
@@ -194,9 +166,11 @@ export function parseCanvasDocument(content: string, relativePath: string): Pars
   const title = normalizeKnowledgeTitle(path.basename(relativePath));
   const nodeById = new Map((parsed.nodes ?? []).map((node) => [node.id, node]));
   const relationships = (parsed.edges ?? []).flatMap((edge) => {
+    const from = edge.fromNode ? nodeById.get(edge.fromNode) : undefined;
     const to = edge.toNode ? nodeById.get(edge.toNode) : undefined;
     const targetTitle = normalizeKnowledgeTitle(to?.file ?? to?.text ?? to?.url ?? '');
     return targetTitle ? [{
+      sourceTitle: from?.file ? normalizeKnowledgeTitle(from.file) : undefined,
       targetTitle,
       type: 'relatedTo' as const,
       evidence: `Canvas edge ${edge.label ?? ''} in ${relativePath}`.trim(),
@@ -224,7 +198,7 @@ function extractWikilinks(text: string): string[] {
 }
 
 function extractTags(text: string): string[] {
-  const matches = text.matchAll(/(^|\s)#([A-Za-z0-9_/-]+)/g);
+  const matches = text.matchAll(/(^|\s)#([\p{L}\p{N}_/-]+)/gu);
   return Array.from(new Set(Array.from(matches).map((match) => match[2])));
 }
 

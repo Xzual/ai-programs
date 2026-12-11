@@ -21,8 +21,8 @@ BINANCE_TRADING_ENABLED=false
 ## Jev Yapılandırması
 
 Jev anahtarı yalnızca proje kökündeki yerel `.env` dosyasına veya process
-environment'a eklenmelidir. Frontend, localStorage, Supabase, Obsidian ve repo
-dosyalarına gerçek anahtar yazılmamalıdır.
+environment'a eklenmelidir. Anahtarı tarayıcıya, Obsidian
+notlarına veya Git'e eklemeyin.
 
 ```env
 JEV_API_KEY=your-backend-only-key
@@ -86,19 +86,27 @@ Her tur Binance public ticker verisini ortak çağrıyla, karar mumlarını komp
 uygular. HOLD yalnızca karar kaydı oluşturur. Döngü durumu geçen süreyi, batch ve
 tur gecikmesini, sekiz son kararı, execution sonucunu ve hatayı raporlar.
 
-## Başlatma ve Test
+## Başlatma ve test
 
-```powershell
-npm run crypto:observer
-npm run dev
-npm run test:edith-crypto
-npm run test:edith-crypto-ui
-npm run lint
-npm run build
+Proje kökünde [kurulum adımlarını](../README.md) tamamlayın. İki ayrı terminalde
+`npm run crypto:observer` ve `npm run dev` çalıştırın. Kripto terminali
+`http://localhost:3000`, Python servisinin sağlık uç noktası
+`http://127.0.0.1:5000/api/health` adresindedir.
+
+Demo hesap verileri yeni kurulumlarda `.edith/crypto/data/agent_memory.db`
+dosyasında tutulur. Daha önce özel çalışma alanı seçildiyse uygulama
+`.edith/workspace.json` içindeki veri dizinini kullanır. Önceki kurulumdan
+yalnızca `crypto/data/agent_memory.db` kaldıysa iki başlatma yöntemi de
+aynı dosyayı açar. Her iki konumda da hesap varsa `npm run crypto:observer`
+eski bağımsız hesabı, web sunucusunun başlattığı gözlemci ise çalışma alanındaki
+hesabı kullanır. İki yöntemde aynı hesabı seçmek için `.env` içinde
+`CRYPTO_DB_PATH` değerini o dosyanın mutlak yoluna ayarlayın.
+
+Python 3.12 ortamını etkinleştirdikten sonra proje kökünde şu testler çalıştırılabilir.
+
+```sh
+python crypto/test_modules.py
+python crypto/test_jev_demo.py
+python crypto/test_api_reliability.py
+python crypto/test_demo_kill_safety.py
 ```
-
-- EDITH UI: `http://localhost:3000`
-- Crypto servis: `http://localhost:5000`
-- Sağlık: `http://localhost:5000/api/health`
-
-Gerçek Binance order, withdrawal, deposit veya transfer endpointi yoktur.

@@ -1,5 +1,7 @@
 # E.D.I.T.H. Crypto Guvenilirlik Raporu
 
+Bu rapor Eylül 2026 sürümünün test sonuçlarını kaydeder. Güncel kurulum ve test komutları için [proje kılavuzuna](../README.md) bakın.
+
 Tarih: 23 Eylul 2026. Kapsam yalnizca Crypto demo islem guvenilirligidir.
 
 ## A. Audit Sonucu

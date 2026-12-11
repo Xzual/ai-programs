@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,21 +8,14 @@ import {
   TASK_CONTRACT_VERSION,
   parseObsidianProviderLocalConfigV1,
   parseObsidianProviderPublicStatusV1,
-  parseTrustedNativeVaultSelectionV1,
   type ObsidianProviderLocalConfigV1,
   type ObsidianProviderPublicStatusV1,
-  type TrustedNativeVaultSelectionV1,
 } from './contracts';
-
-export interface TrustedNativeVaultSelectionVerifier {
-  verify(selection: TrustedNativeVaultSelectionV1): { trusted: boolean; reasonCode?: string };
-}
 
 export interface ObsidianProviderServiceOptions {
   appRoot?: string;
   configFile?: string;
   env?: NodeJS.ProcessEnv;
-  verifier?: TrustedNativeVaultSelectionVerifier;
   now?: () => Date;
 }
 
@@ -35,10 +28,6 @@ export interface KnowledgeVaultProvider {
   write(relativePath: string, content: string): void;
   exists(relativePath: string): boolean;
 }
-
-const denyVerifier: TrustedNativeVaultSelectionVerifier = {
-  verify: () => ({ trusted: false, reasonCode: 'NATIVE_PICKER_ATTESTATION_REQUIRED' }),
-};
 
 function inside(parent: string, candidate: string): boolean {
   const relative = path.relative(parent, candidate);
@@ -56,7 +45,7 @@ function assertNoSymlinkChain(target: string): void {
   let current = root;
   for (const segment of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, segment);
-    if (!fs.existsSync(current)) break;
+    if (!fs.lstatSync(current, { throwIfNoEntry: false })) break;
     if (fs.lstatSync(current).isSymbolicLink()) throw new Error('OBSIDIAN_PATH_LINK_ESCAPE');
   }
 }
@@ -116,7 +105,7 @@ function resolveContained(root: string, relativePath: string): string {
   let current = root;
   for (const segment of path.relative(root, target).split(path.sep).filter(Boolean)) {
     current = path.join(current, segment);
-    if (!fs.existsSync(current)) break;
+    if (!fs.lstatSync(current, { throwIfNoEntry: false })) break;
     if (fs.lstatSync(current).isSymbolicLink()) throw new Error('OBSIDIAN_PATH_LINK_ESCAPE');
     if (!inside(root, realPath(current))) throw new Error('OBSIDIAN_PATH_LINK_ESCAPE');
   }
@@ -193,7 +182,6 @@ export class ObsidianProviderConfigService {
   readonly testMode: boolean;
 
   private readonly env: NodeJS.ProcessEnv;
-  private readonly verifier: TrustedNativeVaultSelectionVerifier;
   private readonly clock: () => Date;
   private config?: ObsidianProviderLocalConfigV1;
   private loadError?: string;
@@ -202,7 +190,6 @@ export class ObsidianProviderConfigService {
     this.env = options.env ?? process.env;
     this.appRoot = path.resolve(options.appRoot ?? this.env.EDITH_OBSIDIAN_PROVIDER_APP_ROOT ?? process.cwd());
     this.configFile = path.resolve(options.configFile ?? path.join(this.appRoot, '.edith', 'obsidian-provider.json'));
-    this.verifier = options.verifier ?? denyVerifier;
     this.clock = options.now ?? (() => new Date());
     this.testMode = this.env.EDITH_TEST_MODE === 'true' || this.env.NODE_ENV === 'test';
     if (!this.testMode) this.loadOnce();
@@ -221,49 +208,33 @@ export class ObsidianProviderConfigService {
       }
     }
     if (this.loadError) return this.checked({ state: 'DEGRADED', reasonCode: 'CONFIG_INVALID', provider: 'none', configured: false, available: false, readable: false, writable: false, selectionAction: 'none', configRevision: 0, checkedAt });
-    if (!this.config) return this.checked({ state: 'FIRST_RUN_REQUIRED', reasonCode: 'VAULT_SELECTION_REQUIRED', provider: 'none', configured: false, available: false, readable: false, writable: false, selectionAction: 'show_first_run', configRevision: 0, checkedAt });
-    if (this.config.provider === 'revoked') return this.checked({ state: 'FIRST_RUN_REQUIRED', reasonCode: 'VAULT_SELECTION_REVOKED', provider: 'none', configured: false, available: false, readable: false, writable: false, selectionAction: 'show_first_run', configRevision: this.config.revision, checkedAt });
+    if (!this.config && !this.environmentPath()) return this.checked({ state: 'FIRST_RUN_REQUIRED', reasonCode: 'VAULT_SELECTION_REQUIRED', provider: 'none', configured: false, available: false, readable: false, writable: false, selectionAction: 'show_first_run', configRevision: 0, checkedAt });
+    if (this.config?.provider === 'revoked') return this.checked({ state: 'FIRST_RUN_REQUIRED', reasonCode: 'VAULT_SELECTION_REVOKED', provider: 'none', configured: false, available: false, readable: false, writable: false, selectionAction: 'show_first_run', configRevision: this.config?.revision ?? 0, checkedAt });
     try {
-      const root = validateProductionVaultRoot(this.config.selectedPath!, this.appRoot);
-      return this.checked({ state: 'READY', reasonCode: 'VAULT_READY', provider: 'user_vault', configured: true, available: true, readable: canAccess(root, fs.constants.R_OK), writable: canAccess(root, fs.constants.W_OK), selectionAction: 'none', configRevision: this.config.revision, checkedAt });
+      const root = validateProductionVaultRoot(this.environmentPath() ?? this.config!.selectedPath!, this.appRoot);
+      return this.checked({ state: 'READY', reasonCode: 'VAULT_READY', provider: 'user_vault', configured: true, available: true, readable: canAccess(root, fs.constants.R_OK), writable: canAccess(root, fs.constants.W_OK), selectionAction: 'none', configRevision: this.config?.revision ?? 0, checkedAt });
     } catch {
-      return this.checked({ state: 'DEGRADED', reasonCode: 'VAULT_UNAVAILABLE', provider: 'user_vault', configured: true, available: false, readable: false, writable: false, selectionAction: 'none', configRevision: this.config.revision, checkedAt });
+      return this.checked({ state: 'DEGRADED', reasonCode: 'VAULT_UNAVAILABLE', provider: 'user_vault', configured: true, available: false, readable: false, writable: false, selectionAction: 'none', configRevision: this.config?.revision ?? 0, checkedAt });
     }
   }
 
-  activateTrustedSelection(input: unknown, verifier: TrustedNativeVaultSelectionVerifier = this.verifier): ObsidianProviderPublicStatusV1 {
-    return this.applyTrustedSelection(input, verifier);
+  private environmentPath(): string | undefined {
+    return this.env.EDITH_OBSIDIAN_VAULT_PATH?.trim() || this.env.OBSIDIAN_VAULT_PATH?.trim() || undefined;
   }
 
-  changeTrustedSelection(input: unknown, verifier: TrustedNativeVaultSelectionVerifier = this.verifier): ObsidianProviderPublicStatusV1 {
-    if (this.config?.provider !== 'user_vault') throw new Error('OBSIDIAN_PROVIDER_CHANGE_REQUIRES_ACTIVE_VAULT');
-    return this.applyTrustedSelection(input, verifier);
-  }
-
-  private applyTrustedSelection(input: unknown, verifier: TrustedNativeVaultSelectionVerifier): ObsidianProviderPublicStatusV1 {
-    if (this.testMode) throw new Error('OBSIDIAN_USER_PROVIDER_FORBIDDEN_IN_TEST');
-    const parsed = parseTrustedNativeVaultSelectionV1(input);
-    if (parsed.success === false) throw new Error(parsed.errorCode);
-    if (Date.parse(parsed.value.expiresAt) <= this.clock().getTime()) throw new Error('OBSIDIAN_NATIVE_SELECTION_EXPIRED');
-    if (Date.parse(parsed.value.selectedAt) > this.clock().getTime()) throw new Error('OBSIDIAN_NATIVE_SELECTION_INVALID');
-    if (this.config?.provider === 'user_vault' && this.config.selectionId === parsed.value.selectionId) {
-      throw new Error('OBSIDIAN_NATIVE_SELECTION_REPLAYED');
-    }
-    const trust = verifier.verify(parsed.value);
-    if (!trust.trusted) throw new Error(trust.reasonCode ?? 'OBSIDIAN_NATIVE_SELECTION_UNTRUSTED');
-    const selectedPath = validateProductionVaultRoot(parsed.value.selectedPath, this.appRoot);
+  activateConfiguredVault(): ObsidianProviderPublicStatusV1 {
+    const status = this.status();
+    const configured = this.environmentPath();
+    if (status.state === 'READY' && (this.testMode || !configured || configured === this.config?.selectedPath)) return status;
+    if (this.testMode) throw new Error('OBSIDIAN_SANDBOX_CONFIGURATION_REQUIRED');
+    if (!configured) throw new Error('OBSIDIAN_VAULT_CONFIGURATION_REQUIRED');
+    const selectedPath = validateProductionVaultRoot(configured, this.appRoot);
     const timestamp = this.clock().toISOString();
-    const config: ObsidianProviderLocalConfigV1 = {
-      schemaVersion: OBSIDIAN_PROVIDER_CONFIG_VERSION,
-      revision: (this.config?.revision ?? 0) + 1,
-      provider: 'user_vault',
-      selectedPath,
-      deviceId: parsed.value.deviceId,
-      selectionId: parsed.value.selectionId,
-      approvedAt: timestamp,
-      updatedAt: timestamp,
-    };
-    this.persist(config);
+    this.persist({
+      schemaVersion: OBSIDIAN_PROVIDER_CONFIG_VERSION, revision: (this.config?.revision ?? 0) + 1,
+      provider: 'user_vault', selectedPath, deviceId: 'local-config', selectionId: randomUUID(),
+      approvedAt: timestamp, updatedAt: timestamp,
+    });
     return this.status();
   }
 
@@ -278,15 +249,11 @@ export class ObsidianProviderConfigService {
     const status = this.status();
     if (status.state !== 'READY') return undefined;
     if (this.testMode) return new SandboxVaultProvider(String(this.env.EDITH_TEST_OBSIDIAN_SANDBOX_ROOT), { appRoot: this.appRoot, env: this.env });
-    return new UserVaultProvider(this.config!.selectedPath!, { appRoot: this.appRoot, env: this.env });
+    return new UserVaultProvider(this.environmentPath() ?? this.config!.selectedPath!, { appRoot: this.appRoot, env: this.env });
   }
 
   activeVaultPath(): string | undefined {
     return this.provider()?.root;
-  }
-
-  localConfigFingerprint(): string | undefined {
-    return this.config?.provider === 'user_vault' ? createHash('sha256').update(this.config.selectedPath!).digest('hex') : undefined;
   }
 
   private loadOnce(): void {

@@ -1,5 +1,0 @@
-reports/*
-!reports/.gitkeep
-state/*.json
-state/*.tmp
-

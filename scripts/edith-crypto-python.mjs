@@ -61,23 +61,11 @@ export function resolveEdithCryptoPython(root = process.cwd(), env = process.env
     return resolved;
   }
 
-  const projectRoot = path.resolve(root);
-  const packaged = env.EDITH_PACKAGED === 'true' || Boolean(env.EDITH_APP_RESOURCE_DIR);
-  const cryptoRoot = packaged && env.EDITH_CRYPTO_RESOURCE_DIR
-    ? path.resolve(env.EDITH_CRYPTO_RESOURCE_DIR) : path.join(projectRoot, 'crypto');
+  const cryptoRoot = path.resolve(env.EDITH_CRYPTO_RESOURCE_DIR?.trim() || env.EDITH_CRYPTO_PROJECT_PATH?.trim() || path.join(root, 'crypto'));
   const lock = path.join(cryptoRoot, 'requirements.lock.txt');
-  // Packaged runs must never fall back to development/source-tree runtimes.
-  const candidates = packaged
-    ? [path.join(env.EDITH_APP_RESOURCE_DIR || path.dirname(cryptoRoot), 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3')]
-    : process.platform === 'win32'
-    ? [
-        path.join(projectRoot, '.edith-build', 'desktop', 'resources', 'python', 'python.exe'),
-        path.join(cryptoRoot, '.venv', 'Scripts', 'python.exe'),
-      ]
-    : [
-        path.join(cryptoRoot, '.venv', 'bin', 'python3'),
-        path.join(cryptoRoot, '.venv', 'bin', 'python'),
-      ];
+  const candidates = process.platform === 'win32'
+    ? [path.join(cryptoRoot, '.venv', 'Scripts', 'python.exe')]
+    : [path.join(cryptoRoot, '.venv', 'bin', 'python3'), path.join(cryptoRoot, '.venv', 'bin', 'python')];
   const local = candidates.find((candidate) => isVettedPython(candidate, lock, env));
   if (local) return local;
 

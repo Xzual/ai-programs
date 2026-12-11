@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { Request, Response } from "express";
 import { randomUUID } from "node:crypto";
-import { cryptoService } from "../../src/edith/cryptoService";
+import { cryptoService, DASHBOARD_URL } from "../../src/edith/cryptoService";
 import { binanceSpotService, BinanceSpotError } from "../crypto/binanceSpotService";
 import { appendSecurityAudit } from "../security/auditLog";
 import { requireOwnerSession, requireProtectedMutation, requireSameOrigin } from "../security/ownerSession";
@@ -70,7 +70,7 @@ function redactBackendSecrets(value: unknown): unknown {
 
 export function createCryptoRouter(): Router {
   const router = Router();
-  const dashboardUrl = process.env.EDITH_CRYPTO_SERVICE_URL || process.env.EDITH_CRYPTO_DASHBOARD_URL || "http://localhost:5000";
+  const dashboardUrl = DASHBOARD_URL;
   const safeReadOnlyDashboardPaths = [
     "/api/permissions",
     "/api/symbols",

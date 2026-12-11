@@ -12,6 +12,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
+if os.getenv("EDITH_PACKAGED", "").strip().lower() not in {"1", "true", "yes"}:
+    load_dotenv(BASE_DIR.parent / ".env", override=False)
 
 
 def _resolved_directory(environment_name, fallback):
@@ -26,12 +28,10 @@ if configured_resource_dir and _resolved_directory("EDITH_CRYPTO_RESOURCE_DIR", 
 os.environ["EDITH_CRYPTO_RESOURCE_DIR"] = str(BASE_DIR)
 
 runtime_root = _resolved_directory("EDITH_CRYPTO_RUNTIME_DATA_DIR", BASE_DIR)
-os.environ.setdefault("CRYPTO_DATA_DIR", str(runtime_root / "data" if runtime_root != BASE_DIR else BASE_DIR / "data"))
-os.environ.setdefault("CRYPTO_LOG_DIR", str(runtime_root / "logs" if runtime_root != BASE_DIR else BASE_DIR / "logs"))
+os.environ.setdefault("CRYPTO_DATA_DIR", str(runtime_root / "data"))
+os.environ.setdefault("CRYPTO_LOG_DIR", str(runtime_root / "logs"))
 os.environ.setdefault("CRYPTO_DB_PATH", str(Path(os.environ["CRYPTO_DATA_DIR"]) / "agent_memory.db"))
 
-if os.getenv("EDITH_PACKAGED", "").strip().lower() not in {"1", "true", "yes"}:
-    load_dotenv(BASE_DIR.parent / ".env", override=False)
 os.environ.setdefault("PYTHONUTF8", "1")
 os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 os.environ.setdefault("CRYPTO_MODE", "OBSERVER_ONLY")

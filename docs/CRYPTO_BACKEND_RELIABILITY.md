@@ -100,21 +100,7 @@ fabricated final valuation. Starting the loop is blocked during a pending reset.
 
 ## Verification
 
-- `npm run test:edith-crypto`: existing demo/adapter/loop/API regression checks.
-- `npm run test:edith-crypto-hardening`: isolated ledger concurrency, rollback,
-  restart, recovery, history, migration, risk, Flask contract, cache and Jev tests.
-- `npm run test:edith-crypto-ui`: existing desktop/mobile terminal QA.
-- `node scripts/test-edith-crypto-ui-states.mjs`: isolated offline/malformed states.
-- `node scripts/test-edith-crypto-recovery.mjs`: isolated timeout/recovery UI checks.
-- `node scripts/test-edith-crypto-real-recovery.mjs`: mounts the real terminal against
-  a disposable service, executes demo BUY/HOLD/SELL and a real Jev attempt, and
-  drops a committed BUY response to verify actual UI lookup recovery.
-- `npm run lint` and `npm run build`.
-- `crypto\.venv\Scripts\python.exe crypto\test_runtime_reliability.py`: explicit
-  real Binance public data plus configured Jev smoke test, only on a temporary
-  portfolio. Writes safe evidence to `artifacts/crypto-terminal/reliability-runtime.json`.
-
-Runtime database, backups, logs, `.venv`, caches and QA screenshots are local
-artifacts. Do not commit them or delete the user's current ledger to fix a test.
-The loop does not restart automatically after service restart. No profits are
-promised; demo prices/fees cannot reproduce all real exchange execution conditions.
+- `npm run test:crypto` exercises the demo ledger, Jev adapter, loop and API with an isolated portfolio.
+- `npm run test:crypto-api` checks the proxy and Binance Spot authorization paths.
+- `npm run test:crypto-ui` exercises terminal states and request recovery with fixtures.
+- `npm run lint` and `npm run build` check the TypeScript and production build.

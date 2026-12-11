@@ -24,6 +24,7 @@ class MarketDataFetcher:
         exchange_class = getattr(ccxt, CONFIG.EXCHANGE_ID)
         options = {
             "enableRateLimit": True,
+            "requests_trust_env": True,
             "options": {"defaultType": "spot"},
         }
         self.exchange = exchange_class(options)

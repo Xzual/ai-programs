@@ -1,5 +1,7 @@
 # E.D.I.T.H. Crypto Demo Exchange UI
 
+Bu rapor Eylül 2026 sürümünün test sonuçlarını kaydeder. Güncel kurulum ve test komutları için [proje kılavuzuna](../README.md) bakın.
+
 Tarih: 2026-09-22. Kapsam: frontend, mevcut demo API baglantilari ve UI testleri.
 
 ## Alt ajan denetimi ve hedef tasarim

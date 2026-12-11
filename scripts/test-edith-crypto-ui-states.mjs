@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { createServer } from 'vite';
 import { chromium } from 'playwright';
 
 // TEST ONLY: synthetic API data is fulfilled inside isolated browser contexts.
 // No fixture is installed in the app/server and no write request reaches the network.
-const baseUrl = process.env.EDITH_UI_URL || 'http://127.0.0.1:3000';
-const outputDir = path.resolve('artifacts', 'crypto-terminal', 'fixture-states');
+const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crypto-fixture-states-'));
 const symbols = ['BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'SOLUSDT', 'TRXUSDT', 'ZECUSDT', 'HYPEUSDT', 'DOGEUSDT', 'ADAUSDT'];
-const safetyLabels = ['İKİ AYRI HAT', 'DEMO: 10,000 CR', 'CANLI: LIMIT SPOT', 'HER EMİRDE TEK KULLANIMLIK ONAY', 'ÇEKİM / FUTURES / MARGIN YOK'];
+const safetyLabels = ['DEMO MODE', '10.000 CR', 'CANLI İŞLEM KAPALI'];
 const btcPrice = 98123.45;
 const ethPrice = 2042.75;
-fs.mkdirSync(outputDir, { recursive: true });
 
 async function eventually(check, description, timeout = 10000) {
   const deadline = Date.now() + timeout;
@@ -76,7 +76,7 @@ function fixtures(url, state) {
 }
 
 const button = (terminal, name) => terminal.getByRole('button', { name, exact: true });
-const panel = (terminal, name) => terminal.locator('section').filter({ has: terminal.page().getByRole('heading', { name, exact: true }) });
+const panel = (terminal, name) => terminal.locator(`section[data-panel="${name}"]`);
 const metric = (scope, label) => scope.getByText(label, { exact: true }).locator('..').locator(':scope > div').last();
 const header = (terminal) => terminal.locator('header').first();
 const badge = (terminal) => panel(terminal, 'Jev Sağlığı ve Karar Kaydı').locator('.crypto-terminal-decision-badge');
@@ -105,7 +105,7 @@ async function healthy(terminal) {
   await eventually(async () => {
     assert.equal(await metric(header(terminal), 'Demo Equity').innerText(), '12.345,67 CR');
     await disabled(terminal, ['DEMO AL', 'DEMO SAT', 'DEMO BEKLE / HOLD', 'Run Jev Decision', 'Demo Hesabı Sıfırla'], false);
-    assert.match(await header(terminal).innerText(), /BINANCE online/i);
+    assert.match(await header(terminal).textContent(), /BINANCE online/i);
   }, 'healthy fixture prerequisite');
 }
 
@@ -117,7 +117,7 @@ const cases = [
       assert.equal(await terminal.getByText('Crypto servisi çevrimdışı', { exact: true }).isVisible(), true);
       await safety(terminal);
       await disabled(terminal, ['DEMO AL', 'DEMO SAT', 'DEMO BEKLE / HOLD', 'Run Jev Decision', "Jev'i Çalıştır", 'Demo Hesabı Sıfırla']);
-      assert.doesNotMatch(await header(terminal).innerText(), /BINANCE online/i);
+      assert.doesNotMatch(await header(terminal).textContent(), /BINANCE online/i);
       assert.equal(await metric(header(terminal), 'Demo Equity').innerText(), '-');
       assert.equal(await terminal.locator('canvas').count(), 0);
     }, 'offline clears stale data and locks trades');
@@ -131,7 +131,7 @@ const cases = [
       assert.equal(await metric(header(terminal), 'Demo Equity').innerText(), '12.345,67 CR');
       assert.equal(await panel(terminal, 'Demo Portföy').locator('.crypto-terminal-portfolio-value').innerText(), '12.345,67 CR');
       assert.equal(await terminal.getByText('Crypto servisi çevrimdışı', { exact: true }).count(), 0);
-      assert.doesNotMatch(await header(terminal).innerText(), /BINANCE online/i);
+      assert.doesNotMatch(await header(terminal).textContent(), /BINANCE online/i);
       assert.equal(await metric(header(terminal), 'Son Fiyat').innerText(), '-');
       assert.equal(await terminal.locator('canvas').count(), 0);
       await disabled(terminal, ['DEMO AL', 'DEMO SAT', 'Run Jev Decision']);
@@ -239,9 +239,17 @@ const cases = [
   } },
 ];
 
-const browser = await chromium.launch({ headless: true });
+const server = await createServer({
+  envDir: false,
+  server: { host: '127.0.0.1', port: 0, hmr: false, proxy: {} },
+});
+let browser;
+
 const results = [];
 try {
+  await server.listen();
+  const baseUrl = `http://127.0.0.1:${server.httpServer.address().port}`;
+  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   for (const test of cases) {
     const state = { decision: null };
     const audit = { fixtures: [], blockedWrites: [], unknownCryptoRoutes: [], forwarded: [], pageErrors: [], consoleErrors: [] };
@@ -276,6 +284,15 @@ try {
         }
         return;
       }
+      if (url.pathname === '/api/security/session') {
+        await route.fulfill({ status: 200, json: { session: { actor: 'owner', csrfToken: 'synthetic-csrf' } } });
+        return;
+      }
+      if (url.pathname.startsWith('/api/')) {
+        audit.unknownCryptoRoutes.push(url.pathname);
+        await route.abort();
+        return;
+      }
       if (url.origin !== new URL(baseUrl).origin) { await route.abort(); return; }
       audit.forwarded.push({ method: request.method(), pathname: url.pathname });
       await route.continue();
@@ -288,11 +305,6 @@ try {
     results.push(result);
     try {
       await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
-      const navigation = page.getByRole('button', { name: /^(Crypto Demo|Alım Satım|Crypto)$/ });
-      const login = page.getByPlaceholder('Can İpkin veya Arda Yorulmazel');
-      await eventually(async () => assert.ok(await navigation.isVisible() || await login.isVisible()), 'app navigation or login');
-      if (await login.isVisible()) { await login.fill('Arda Yorulmazel'); await login.press('Enter'); }
-      await navigation.click();
       const terminal = page.getByTestId('crypto-terminal');
       await terminal.waitFor({ state: 'visible' });
       await page.evaluate((name) => {
@@ -332,7 +344,8 @@ try {
     }
   }
 } finally {
-  await browser.close();
+  await browser?.close();
+  await server.close();
   fs.writeFileSync(path.join(outputDir, 'results.json'), JSON.stringify({ testOnlyFixtures: true, results }, null, 2));
 }
 const failed = results.filter((result) => !result.passed);

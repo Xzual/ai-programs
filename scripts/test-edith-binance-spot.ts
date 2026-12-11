@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { BinanceSpotError, BinanceSpotService, DEFAULT_BINANCE_SPOT_WATCHLIST } from "../server/crypto/binanceSpotService";
-import { killSwitchService } from "../src/edith/killSwitch";
+import os from "node:os";
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "crypto-binance-"));
+process.env.EDITH_TEST_MODE = "true";
+process.env.EDITH_TEST_DATA_DIR = temp;
 
-const original = { ...process.env };
 process.env.BINANCE_API_KEY = "fixture-key";
 process.env.BINANCE_API_SECRET = "fixture-secret";
 process.env.BINANCE_SPOT_ENABLED = "true";
 process.env.BINANCE_SPOT_LIVE_ENABLED = "true";
 delete process.env.BINANCE_SPOT_ALLOWED_SYMBOLS;
 process.env.EDITH_CRYPTO_RUNTIME_DATA_DIR = path.join(process.env.EDITH_TEST_DATA_DIR!, "crypto");
+const { BinanceSpotError, BinanceSpotService, DEFAULT_BINANCE_SPOT_WATCHLIST } = await import("../server/crypto/binanceSpotService");
+const { killSwitchService } = await import("../src/edith/killSwitch");
 const calls: Array<{ method: string; url: URL; headers: Headers }> = [];
 let release: () => void = () => {};
 let pendingPublic = false;
@@ -74,4 +77,6 @@ try {
   assert.equal(calls.length, 2);
   assert.equal(calls.filter(call => call.method !== "GET" || /account|order/.test(call.url.pathname)).length, 0);
   console.log("PASS demo-only Binance compatibility, zero private/order attempts, concurrent/replay approvals disabled, stop-during-await, global/local coupling, public-only transport");
-} finally { process.env = original; }
+} finally {
+  fs.rmSync(temp, { recursive: true, force: true });
+}

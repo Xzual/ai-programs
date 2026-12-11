@@ -79,6 +79,44 @@ class KillSafetyTests(unittest.TestCase):
         self.global_file.write_text('bad-state')
         self.assertFalse(self.engine.buy('BTCUSDT', 100, market())['tradeExecuted'])
 
+    def test_direct_launch_observes_workspace_and_legacy_stops(self):
+        config = ROOT / 'workspace.json'
+        config.write_text(json.dumps({'workspaceRoot': str(ROOT), 'dataPath': 'Data'}))
+        workspace = ROOT / 'Data'
+        (workspace / 'crypto').mkdir(parents=True, exist_ok=True)
+        global_stop = workspace / 'kill-switch.json'
+        local_stop = workspace / 'crypto' / 'kill-switch.json'
+        legacy_stop = ROOT / 'legacy' / 'kill-switch.json'
+        legacy_stop.parent.mkdir(exist_ok=True)
+        with patch.dict(os.environ, {'EDITH_WORKSPACE_CONFIG_PATH': str(config)}, clear=True), \
+             patch('demo_safety.RUNTIME_ROOT', legacy_stop.parent), \
+             patch('demo_safety.CRYPTO_ROOT', legacy_stop.parent):
+            self.assertIsNone(kill_reason())
+            global_stop.write_text('{"active":true}')
+            self.assertEqual(kill_reason(), 'global_kill_switch_active')
+            global_stop.unlink()
+            local_stop.write_text('{"active":true}')
+            self.assertEqual(kill_reason(), 'crypto_kill_switch_active')
+            local_stop.unlink()
+            legacy_stop.write_text('{"active":true}')
+            self.assertEqual(kill_reason(), 'crypto_kill_switch_active')
+            legacy_stop.unlink()
+            config.write_text('invalid')
+            self.assertEqual(kill_reason(), 'global_kill_switch_active')
+
+    def test_legacy_ledger_keeps_its_original_stops_after_upgrade(self):
+        source = ROOT / 'legacy-project' / 'crypto'
+        source.mkdir(parents=True, exist_ok=True)
+        with patch('demo_safety.CRYPTO_ROOT', source), \
+             patch('demo_safety.CONFIG.DB_PATH', str(source / 'data' / 'agent_memory.db')):
+            self.assertIsNone(kill_reason())
+            (source / 'kill-switch.json').write_text('{"active":true}')
+            self.assertEqual(kill_reason(), 'crypto_kill_switch_active')
+            global_stop = source.parent / '.edith' / 'kill-switch.json'
+            global_stop.parent.mkdir()
+            global_stop.write_text('{"active":true}')
+            self.assertEqual(kill_reason(), 'global_kill_switch_active')
+
     def test_hold_under_stop_and_invalid_decision_never_trade(self):
         self.local_file.write_text('{"active":true}')
         held = self.engine.hold('BTCUSDT')

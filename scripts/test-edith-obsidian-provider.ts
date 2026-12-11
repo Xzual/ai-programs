@@ -3,12 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  EDITH_CONTRACT_AMENDMENT,
-  TASK_CONTRACT_VERSION,
   parseObsidianProviderLocalConfigV1,
   parseObsidianProviderPublicStatusV1,
-  parseTrustedNativeVaultSelectionV1,
-  type TrustedNativeVaultSelectionV1,
 } from '../src/edith/contracts';
 import {
   ObsidianProviderConfigService,
@@ -16,7 +12,6 @@ import {
   UserVaultProvider,
   validateProductionVaultRoot,
   validateSandboxVaultRoot,
-  type TrustedNativeVaultSelectionVerifier,
 } from '../src/edith/obsidianProviderService';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'edith-obsidian-provider-'));
@@ -32,20 +27,6 @@ function treeSnapshot(target: string): string[] {
     .sort();
 }
 
-function selection(selectedPath: string, selectionId: string): TrustedNativeVaultSelectionV1 {
-  return {
-    contractVersion: TASK_CONTRACT_VERSION,
-    amendment: EDITH_CONTRACT_AMENDMENT,
-    selectionId,
-    deviceId: 'device-local-windows',
-    source: 'trusted_native_picker',
-    selectedPath,
-    userConfirmed: true,
-    selectedAt: fixedNow.toISOString(),
-    expiresAt: new Date(fixedNow.getTime() + 60_000).toISOString(),
-  };
-}
-
 try {
   fs.mkdirSync(appRoot, { recursive: true });
   fs.mkdirSync(path.join(userVault, '.obsidian'), { recursive: true });
@@ -54,8 +35,7 @@ try {
   fs.writeFileSync(path.join(changedVault, 'Başlangıç.md'), '# Yeni kasa\n', 'utf8');
 
   const productionEnv = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
-  const trustedVerifier: TrustedNativeVaultSelectionVerifier = { verify: () => ({ trusted: true }) };
-  const fresh = new ObsidianProviderConfigService({ appRoot, configFile, env: productionEnv, verifier: trustedVerifier, now: () => fixedNow });
+  const fresh = new ObsidianProviderConfigService({ appRoot, configFile, env: productionEnv, now: () => fixedNow });
   assert.deepEqual(fresh.status(), {
     contractVersion: 2,
     amendment: '2.1',
@@ -75,10 +55,9 @@ try {
   });
   assert.equal(fs.existsSync(configFile), false, 'Fresh status reads must not create configuration or a vault.');
 
-  const candidate = selection(userVault, 'selection-first');
-  assert.equal(parseTrustedNativeVaultSelectionV1(candidate).success, true);
+  productionEnv.OBSIDIAN_VAULT_PATH = userVault;
   const beforeSelection = treeSnapshot(userVault);
-  const ready = fresh.activateTrustedSelection(candidate);
+  const ready = fresh.activateConfiguredVault();
   assert.equal(ready.state, 'READY');
   assert.equal(ready.provider, 'user_vault');
   assert.equal(ready.executionAuthority, false);
@@ -96,17 +75,12 @@ try {
   assert.equal(parseObsidianProviderPublicStatusV1(ready).success, true);
   assert.equal(parseObsidianProviderPublicStatusV1({ ...ready, vaultPath: userVault }).success, false);
 
+  delete productionEnv.OBSIDIAN_VAULT_PATH;
   const restart = new ObsidianProviderConfigService({ appRoot, configFile, env: productionEnv, now: () => fixedNow });
   assert.equal(restart.status().state, 'READY');
-  assert.equal(restart.status().selectionAction, 'none', 'Restart must reuse approved local config without reopening the picker.');
-  assert.equal(restart.localConfigFingerprint()?.length, 64);
-
-  assert.throws(() => new ObsidianProviderConfigService({ appRoot, configFile: path.join(root, 'untrusted.json'), env: productionEnv, now: () => fixedNow })
-    .activateTrustedSelection(candidate), /NATIVE_PICKER_ATTESTATION_REQUIRED/);
-  assert.throws(() => fresh.activateTrustedSelection({ ...candidate, expiresAt: fixedNow.toISOString() }), /OBSIDIAN_NATIVE_SELECTION/);
-  assert.throws(() => fresh.activateTrustedSelection({ ...candidate, source: 'browser_picker' }), /OBSIDIAN_NATIVE_SELECTION_INVALID/);
-
-  const changed = fresh.activateTrustedSelection(selection(changedVault, 'selection-change'));
+  assert.equal(restart.status().selectionAction, 'none', 'Restart must reuse approved local config without requiring an environment path.');
+  productionEnv.OBSIDIAN_VAULT_PATH = changedVault;
+  const changed = fresh.activateConfiguredVault();
   assert.equal(changed.state, 'READY');
   assert.equal(changed.configRevision, 2);
   const unavailablePath = `${changedVault}-offline`;
@@ -126,6 +100,21 @@ try {
   assert.equal('selectedPath' in revokedConfig, false);
   assert.equal(revokedConfig.revision, 3);
 
+  // A standalone web deployment takes its vault path only from local configuration.
+  const envFile = path.join(root, 'env-vault-config.json');
+  const env = { NODE_ENV: 'production', OBSIDIAN_VAULT_PATH: userVault };
+  const configured = new ObsidianProviderConfigService({ appRoot, configFile: envFile, env });
+  assert.equal(configured.activeVaultPath(), fs.realpathSync(userVault));
+  assert.deepEqual(treeSnapshot(userVault), beforeSelection);
+  configured.revoke();
+  const revokedRestart = new ObsidianProviderConfigService({ appRoot, configFile: envFile, env });
+  assert.equal(revokedRestart.activeVaultPath(), undefined, 'Revocation persists even when the environment still names a vault.');
+  assert.equal(revokedRestart.activateConfiguredVault().state, 'READY');
+  assert.equal(revokedRestart.activeVaultPath(), fs.realpathSync(userVault));
+  const unsafeEnv = new ObsidianProviderConfigService({ appRoot, configFile: envFile, env: { ...env, OBSIDIAN_VAULT_PATH: appRoot } });
+  assert.equal(unsafeEnv.status().state, 'DEGRADED');
+  assert.equal(unsafeEnv.activeVaultPath(), undefined);
+
   const sandboxRoot = path.join(root, 'sandbox vault Türkçe');
   fs.mkdirSync(sandboxRoot, { recursive: true });
   const testEnv = { NODE_ENV: 'test', EDITH_TEST_MODE: 'true', EDITH_TEST_OBSIDIAN_SANDBOX_ROOT: sandboxRoot } as NodeJS.ProcessEnv;
@@ -133,7 +122,7 @@ try {
   assert.equal(testService.status().state, 'READY');
   assert.equal(testService.status().provider, 'sandbox_vault');
   assert.equal(fs.existsSync(path.join(root, 'must-not-write.json')), false);
-  assert.throws(() => testService.activateTrustedSelection(candidate), /OBSIDIAN_USER_PROVIDER_FORBIDDEN_IN_TEST/);
+  assert.equal(testService.activateConfiguredVault().provider, 'sandbox_vault');
   assert.throws(() => new UserVaultProvider(userVault, { appRoot, env: testEnv }), /OBSIDIAN_USER_PROVIDER_FORBIDDEN_IN_TEST/);
 
   const sandbox = new SandboxVaultProvider(sandboxRoot, { appRoot, env: testEnv });
@@ -165,7 +154,7 @@ try {
     success: true,
     checks: [
       'fresh_first_run_required_no_fallback',
-      'trusted_native_selection_only',
+      'local_environment_or_saved_vault_only',
       'unicode_spaces_user_fixture_non_mutation',
       'atomic_versioned_local_config',
       'public_status_path_redaction',

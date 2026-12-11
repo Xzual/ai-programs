@@ -1,6 +1,6 @@
 import type { Request } from "express";
 import { appendAuditEvent, createAuditEvent } from "../../src/edith/audit";
-import type { EdithRiskLevel } from "../../src/edith/core";
+import type { EdithRiskLevel } from "../../src/edith/audit";
 import { redactSensitiveText } from "./redaction";
 
 interface SecurityAuditInput {

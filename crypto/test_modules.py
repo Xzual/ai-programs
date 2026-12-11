@@ -1,6 +1,6 @@
 """
 Module-level integration test for the Crypto Agent project.
-Run from the repository root: node scripts/run-edith-crypto-python.mjs crypto/test_modules.py
+Run from the repository root: python crypto/test_modules.py
 """
 import sys
 import os

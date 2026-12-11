@@ -4,7 +4,7 @@
   --terminal-raised: #171c23;
   --terminal-line: #ffffff12;
   --terminal-muted: #9ba4b4;
-  --terminal-accent: var(--assistant-primary, #38bdf8);
+  --terminal-accent: #38bdf8;
   --terminal-up: #34d399;
   --terminal-down: #fb7185;
   container-type: inline-size;

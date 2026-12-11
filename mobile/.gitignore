@@ -1,7 +1,0 @@
-.gradle/
-local.properties
-app/build/
-captures/
-*.jks
-*.keystore
-

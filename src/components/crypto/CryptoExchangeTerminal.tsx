@@ -146,7 +146,7 @@ function MarketChart({ candles, symbol, timeframe }: { candles: Json[]; symbol: 
   return <div ref={hostRef} className="crypto-terminal-chart" aria-label={`${symbol} ${timeframe} mum grafiği`} />;
 }
 
-export function CryptoExchangeTerminal() {
+export function CryptoExchangeTerminal({ authenticated }: { authenticated: boolean }) {
   const [status, setStatus] = React.useState<Json>({});
   const [symbols, setSymbols] = React.useState<Json[]>([]);
   const [market, setMarket] = React.useState<Json>({ candles: [], orderBook: { bids: [], asks: [] } });
@@ -170,12 +170,6 @@ export function CryptoExchangeTerminal() {
   const [watchQuotes, setWatchQuotes] = React.useState<Record<string, Json>>({});
   const [binanceStatus, setBinanceStatus] = React.useState<Json>({ watchlist: SYMBOL_FALLBACK });
   const [binanceMarkets, setBinanceMarkets] = React.useState<Json[]>([]);
-  const [binanceAccount, setBinanceAccount] = React.useState<Json | null>(null);
-  const [liveSide, setLiveSide] = React.useState<'BUY' | 'SELL'>('BUY');
-  const [livePrice, setLivePrice] = React.useState('');
-  const [liveQuantity, setLiveQuantity] = React.useState('');
-  const [liveProposal, setLiveProposal] = React.useState<Json | null>(null);
-  const [approvalPhrase, setApprovalPhrase] = React.useState('');
   const requestVersion = React.useRef(0);
   const refreshInFlight = React.useRef(false);
   const selection = React.useRef({ symbol, timeframe });
@@ -236,7 +230,7 @@ export function CryptoExchangeTerminal() {
     setMessage(null);
     void refresh();
   });
-  const mutationsLocked = Boolean(busy) || operation.locked;
+  const mutationsLocked = !authenticated || Boolean(busy) || operation.locked;
 
   const refreshBinance = React.useCallback(async () => {
     const [statusResult, marketsResult] = await Promise.allSettled([
@@ -244,14 +238,7 @@ export function CryptoExchangeTerminal() {
     ]);
     if (statusResult.status === 'fulfilled' && record(statusResult.value.status)) {
       setBinanceStatus(statusResult.value.status);
-      if (statusResult.value.status.configured) {
-        try { const accountResult = await api('/api/crypto/binance/account'); setBinanceAccount(accountResult.account || null); }
-        catch { setBinanceAccount(null); }
-      } else setBinanceAccount(null);
-      try {
-        const latest = await api('/api/crypto/binance/proposals/latest');
-        if (record(latest.proposal)) setLiveProposal(latest.proposal);
-      } catch { /* Owner session may not be ready yet. */ }
+
     }
     if (marketsResult.status === 'fulfilled' && rows(marketsResult.value.markets)) setBinanceMarkets(marketsResult.value.markets);
   }, []);
@@ -367,35 +354,6 @@ export function CryptoExchangeTerminal() {
     await operation.submit('reset', { confirmation: 'RESET_DEMO_ACCOUNT' });
   };
 
-  const createLiveProposal = async () => {
-    if (mutationsLocked || !livePrice || !liveQuantity) return;
-    setBusy('live-proposal'); setMessage(null); setApprovalPhrase('');
-    try {
-      const result = await api('/api/crypto/binance/proposals', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol, side: liveSide, type: 'LIMIT', price: livePrice, quantity: liveQuantity, source: decision?.source === 'jev' ? 'jev' : 'manual', rationale: decision?.reason }),
-      });
-      setLiveProposal(result.proposal);
-      setMessage({ text: 'Canlı emir gönderilmedi. Binance filtrelerine göre tek kullanımlık onay taslağı oluşturuldu.' });
-    } catch (error: any) { setMessage({ text: error?.message || 'Canlı emir taslağı oluşturulamadı.', error: true }); }
-    finally { setBusy(null); }
-  };
-
-  const resolveLiveProposal = async (action: 'approve' | 'reject') => {
-    if (!liveProposal?.id || mutationsLocked) return;
-    setBusy(`live-${action}`); setMessage(null);
-    try {
-      const result = await api(`/api/crypto/binance/proposals/${encodeURIComponent(liveProposal.id)}/${action}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(action === 'approve' ? { approvalPhrase } : {}),
-      });
-      setLiveProposal(result.proposal);
-      setMessage({ text: action === 'reject' ? 'Emir taslağı reddedildi; emir gönderilmedi.' : result.proposal?.state === 'UNKNOWN' ? 'Binance sonucu belirsiz. Sistem yeniden emir göndermedi; emir kimliğiyle durum kontrolü gerekli.' : 'Onaylı LIMIT Spot emri Binance tarafından alındı.' , error: result.proposal?.state === 'UNKNOWN' });
-      void refreshBinance();
-    } catch (error: any) { setMessage({ text: error?.message || 'Canlı emir sonucu doğrulanamadı.', error: true }); }
-    finally { setBusy(null); }
-  };
-
   const ticker = market.symbol === symbol && market.timeframe === timeframe ? market.ticker || {} : {};
   const change = finiteNumber(ticker.change24h);
   const selectedMode = symbols.find((item) => item.symbol === symbol)?.mode || 'UNKNOWN';
@@ -419,8 +377,6 @@ export function CryptoExchangeTerminal() {
   const decisionBlocked = decision?.execution?.blocked || decision?.execution_error || decision?.blockedReason || decision?.risk_status === 'VETOED';
   const outcome = operation.outcome;
   const outcomeRejected = outcome && (outcome.operationStatus !== 'completed' || outcome.execution?.blocked === true);
-  const liveMarket = binanceMarkets.find((item) => item.symbol === symbol);
-  const liveReady = binanceStatus.configured === true && binanceStatus.enabled === true && binanceStatus.liveEnabled === true && binanceStatus.killSwitch !== true && binanceAccount?.canTrade === true;
   const displaySymbols: Json[] = (Array.isArray(binanceStatus.watchlist) && binanceStatus.watchlist.length ? binanceStatus.watchlist : SYMBOL_FALLBACK).map((asset: string) => symbols.find((item) => item.symbol === asset) || ({ symbol: asset, mode: 'SPOT_WATCHLIST' }));
 
   return (
@@ -431,14 +387,12 @@ export function CryptoExchangeTerminal() {
             <div className="flex items-center gap-3">
               <div className="crypto-terminal-brand flex h-9 w-9 items-center justify-center"><BarChart3 className="h-5 w-5" /></div>
               <div>
-                <div className="text-sm font-black tracking-wide text-white">E.D.I.T.H. CRYPTO</div>
+                <div className="text-sm font-black tracking-wide text-white">Crypto AI</div>
                 <div className="text-[9px] font-semibold uppercase text-zinc-600">Jev + Binance Global Spot Terminali</div>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="crypto-terminal-demo">DEMO MODE</span>
-              <span className={`border px-2 py-1 text-[10px] font-bold ${liveReady ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300' : 'border-amber-400/30 bg-amber-400/10 text-amber-300'}`}>SPOT {liveReady ? 'ONAYLI CANLI' : 'KİLİTLİ'}</span>
-              <span className="border border-white/10 px-2 py-1 text-[10px] font-bold text-zinc-400">DEMO HESABI AYRI</span>
               <StatusDot active={market.status === 'online' && marketFresh} label={`BINANCE ${marketFresh ? String(market.status) : 'VERİ YOK / ESKİ'}`} />
               <StatusDot active={jevReady} label={`JEV ${jev.status === 'checking' ? 'kontrol ediliyor' : serviceOffline || jev.status === 'offline' ? 'offline' : !jev.configured ? 'yapılandırılmalı' : jevHealthStale ? 'stale' : jev.available === true ? 'hazır' : jev.available === false ? 'hata' : 'doğrulanmadı'}`} />
               <button onClick={() => void refresh()} disabled={loading || Boolean(busy)} aria-label="Verileri yenile" title="Verileri yenile" className="flex h-8 w-8 items-center justify-center border border-white/10 text-zinc-400 hover:bg-white/5 disabled:opacity-40">
@@ -459,15 +413,16 @@ export function CryptoExchangeTerminal() {
         </header>
 
         <div className="crypto-terminal-safety" role="note">
-          <ShieldCheck size={15} /><strong>İKİ AYRI HAT</strong><span>DEMO: 10,000 CR</span><span>CANLI: LIMIT SPOT</span><span>HER EMİRDE TEK KULLANIMLIK ONAY</span><span>ÇEKİM / FUTURES / MARGIN YOK</span>
+          <ShieldCheck size={15} /><strong>DEMO MODE</strong><span>10.000 CR</span><span>CANLI İŞLEM KAPALI</span>
         </div>
+        {!authenticated && <p className="crypto-terminal-notice">Servisi yönetmek ve demo işlemleri için yönetici girişi yapın.</p>}
         {serviceOffline && <div className="crypto-terminal-notice" role="status"><WifiOff size={18} /><div><strong>Crypto servisi çevrimdışı</strong><p>Demo kontrolleri beklemede. Son kontrol: {time(checkedAt)}</p></div><button onClick={startService} disabled={mutationsLocked}> <Play size={14} /> Servisi Başlat</button><button onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> Tekrar dene</button></div>}
         {!!failedFeeds.length && !serviceOffline && <div className="crypto-terminal-notice" role="status">Veri alınamadı: {failedFeeds.join(', ')}. Bu panellerde güncel değer gösterilemiyor.</div>}
 
         {operation.pending && <div className="crypto-terminal-notice" role="status" data-testid="crypto-pending-operation">
           <Clock3 size={18} className="shrink-0" /><div className="min-w-0 flex-1"><strong>İşlem sonucu doğrulanıyor.</strong><RecordIds value={operation.pending} /></div>
           <button onClick={() => void operation.recheck()} disabled={operation.checking} aria-label="İşlem durumunu tekrar kontrol et" title="İşlem durumunu tekrar kontrol et"><RefreshCw size={14} /> Tekrar kontrol et</button>
-          {operation.notFound && operation.pending.body && <button onClick={() => void operation.resend()} disabled={operation.checking || operation.posting} title="İlk gönderimdeki kimlik ve işlem bilgileri korunur"><RefreshCw size={14} /> Aynı isteği yeniden gönder</button>}
+          {operation.notFound && operation.pending.body && <button onClick={() => void operation.resend()} disabled={!authenticated || operation.checking || operation.posting} title="İlk gönderimdeki kimlik ve işlem bilgileri korunur"><RefreshCw size={14} /> Aynı isteği yeniden gönder</button>}
           {operation.notFound && !operation.pending.body && <span>İstek bulunamadı. Eski kayıtta yeniden gönderim bilgisi yok.</span>}
         </div>}
         {operation.storageError && <div className="crypto-terminal-notice" role="status">{operation.storageError}</div>}
@@ -683,31 +638,11 @@ export function CryptoExchangeTerminal() {
               </div>
             </Panel>
 
-            <Panel title="Binance Global Spot" meta={liveReady ? 'Canlı / Onaylı' : 'Kilitli'} className="border-0">
-              <div className="space-y-2 p-3 text-[10px]">
-                <div className={`flex items-center gap-2 ${liveReady ? 'text-emerald-400' : 'text-amber-300'}`}><ShieldCheck className="h-4 w-4" /> {liveReady ? 'Hesap ve trade izni doğrulandı' : 'Canlı emir için backend yapılandırması gerekli'}</div>
-                <div className="grid grid-cols-2 gap-px bg-white/8">
-                  <div className="bg-[#101210] p-2 text-zinc-500">API anahtarı<div className="mt-1 text-zinc-100">{binanceStatus.configured ? 'BACKEND / VAR' : 'YOK'}</div></div>
-                  <div className="bg-[#101210] p-2 text-zinc-500">Spot trade<div className="mt-1 text-zinc-100">{binanceAccount?.canTrade ? 'İZİNLİ' : 'DOĞRULANMADI'}</div></div>
-                  <div className="bg-[#101210] p-2 text-zinc-500">Çekim · Futures · Margin<div className="mt-1 text-emerald-300">KAPALI</div></div>
-                  <div className="bg-[#101210] p-2 text-zinc-500">Kill switch<div className={`mt-1 ${binanceStatus.killSwitch ? 'text-rose-300' : 'text-emerald-300'}`}>{binanceStatus.killSwitch ? 'AKTİF' : 'PASİF'}</div></div>
+            <Panel title="Binance Global Spot" meta="Herkese açık piyasa verisi" className="border-0">
+              <div className="space-y-2 p-3 text-[11px]">
+                <div className="flex justify-between gap-2 text-zinc-400">Demo işlem durdurma anahtarı
+                  <span className="font-mono text-zinc-100">{typeof binanceStatus.killSwitch !== 'boolean' ? 'BİLİNMİYOR' : binanceStatus.killSwitch ? 'AKTİF' : 'PASİF'}</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <select aria-label="Canlı emir yönü" value={liveSide} onChange={(event) => setLiveSide(event.target.value as 'BUY' | 'SELL')} className="h-9 border border-white/10 bg-black/30 px-2 text-zinc-100"><option value="BUY">BUY / AL</option><option value="SELL">SELL / SAT</option></select>
-                  <input aria-label="Canlı limit fiyatı" value={livePrice} onChange={(event) => setLivePrice(event.target.value)} placeholder={String(liveMarket?.price || ticker.last || 'Limit fiyat')} inputMode="decimal" className="h-9 border border-white/10 bg-black/30 px-2 text-zinc-100 outline-none" />
-                  <input aria-label="Canlı miktar" value={liveQuantity} onChange={(event) => setLiveQuantity(event.target.value)} placeholder="Coin miktarı" inputMode="decimal" className="h-9 border border-white/10 bg-black/30 px-2 text-zinc-100 outline-none" />
-                  <button onClick={createLiveProposal} disabled={mutationsLocked || !livePrice || !liveQuantity} className="h-9 bg-sky-400 font-black text-black disabled:bg-zinc-800 disabled:text-zinc-600">Taslak Oluştur</button>
-                </div>
-                <p className="text-zinc-500">Jev yalnız sinyal/taslak üretir. Taslak oluşturmak emir göndermez; Binance lot, tick ve notional filtreleri backend'de uygulanır.</p>
-                {liveProposal && <div className="space-y-2 border border-amber-400/20 bg-amber-400/5 p-2">
-                  <div className="font-mono text-zinc-200">{liveProposal.side} {liveProposal.quantity} {liveProposal.symbol} @ {liveProposal.price} USDT</div>
-                  <div className="text-zinc-500">Toplam ≈ {liveProposal.notional} USDT · Durum: <span className="text-amber-300">{liveProposal.state}</span></div>
-                  {liveProposal.state === 'AWAITING_APPROVAL' && <>
-                    <div className="text-rose-300">Gerçek para emri için aynen yazın: <strong>{liveProposal.approvalPhrase}</strong></div>
-                    <input aria-label="Tek kullanımlık canlı emir onayı" value={approvalPhrase} onChange={(event) => setApprovalPhrase(event.target.value)} placeholder={liveProposal.approvalPhrase} className="h-9 w-full border border-rose-400/30 bg-black/40 px-2 font-mono text-zinc-100 outline-none" />
-                    <div className="grid grid-cols-2 gap-2"><button onClick={() => void resolveLiveProposal('reject')} disabled={mutationsLocked} className="h-9 border border-white/10 text-zinc-300">Reddet</button><button onClick={() => void resolveLiveProposal('approve')} disabled={mutationsLocked || approvalPhrase !== liveProposal.approvalPhrase || !liveReady} className="h-9 bg-rose-500 font-black text-white disabled:bg-zinc-800 disabled:text-zinc-600">GERÇEK EMRİ ONAYLA</button></div>
-                  </>}
-                </div>}
                 <button onClick={resetDemo} title={!loopStopped ? 'Sıfırlamadan önce Jev döngüsünün durduğunu doğrulayın.' : 'Geçmişi arşivle ve yeni demo oturumu başlat'} disabled={!safeDemo || mutationsLocked || !loopStopped} className="mt-2 flex h-8 w-full items-center justify-center gap-2 border border-white/10 text-zinc-400 hover:bg-white/5 disabled:opacity-40"><RotateCcw className="h-3.5 w-3.5" /> Demo Hesabı Sıfırla</button>
               </div>
             </Panel>
@@ -715,7 +650,7 @@ export function CryptoExchangeTerminal() {
         </div>
 
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-white/8 px-4 py-2 text-[9px] uppercase text-zinc-600">
-          <span className="flex items-center gap-2"><Database className="h-3 w-3" /> Demo ledger ayrı · canlı emir yalnız açık onayla</span>
+          <span className="flex items-center gap-2"><Database className="h-3 w-3" /> Demo işlem defteri</span>
           <span className="flex items-center gap-2"><Clock3 className="h-3 w-3" /> Son veri {time(market.updatedAt)}</span>
           <span className="flex items-center gap-2">{marketFresh ? <Wifi className="h-3 w-3 text-emerald-400" /> : <WifiOff className="h-3 w-3 text-amber-400" />} {marketFresh ? 'Son sorgu güncel' : 'Veri yok veya eski'}</span>
           <span className="flex items-center gap-2"><CircleDollarSign className="h-3 w-3" /> Başlangıç 10.000 demo kredi</span>

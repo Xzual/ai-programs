@@ -1,10 +1,15 @@
-import { establishDesktopOwnerSession, isTauriShell, type DesktopOwnerSession } from './desktopShell';
+export interface OwnerSession {
+  actor: 'owner';
+  csrfToken: string;
+  createdAt: string;
+  expiresAt: string;
+}
 
 const CSRF_HEADER = 'X-EDITH-CSRF-Token';
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-let ownerSession: DesktopOwnerSession | null = null;
-let sessionRequest: Promise<DesktopOwnerSession | null> | null = null;
+let ownerSession: OwnerSession | null = null;
+let sessionRequest: Promise<OwnerSession | null> | null = null;
 
 export class OwnerSessionError extends Error {
   constructor(public readonly code: 'owner_session_required' | 'owner_session_expired' | 'csrf_rejected', message: string) {
@@ -20,20 +25,37 @@ function sameOriginApi(input: RequestInfo | URL): boolean {
   return url.origin === window.location.origin && url.pathname.startsWith('/api/');
 }
 
-async function readCurrentSession(): Promise<DesktopOwnerSession | null> {
+async function readCurrentSession(): Promise<OwnerSession | null> {
   const response = await fetch('/api/security/session', {
     credentials: 'include',
     headers: { Accept: 'application/json' },
   });
   if (!response.ok) return null;
-  const payload = await response.json().catch(() => null) as { session?: DesktopOwnerSession } | null;
+  const payload = await response.json().catch(() => null) as { session?: OwnerSession } | null;
   return payload?.session?.csrfToken ? payload.session : null;
 }
 
-async function acquireOwnerSession(): Promise<DesktopOwnerSession | null> {
-  const existing = await readCurrentSession();
-  if (existing) return existing;
-  return isTauriShell() ? establishDesktopOwnerSession() : null;
+export async function signInOwner(token: string): Promise<OwnerSession> {
+  const response = await fetch('/api/security/session', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    throw new Error(response.status === 503
+      ? 'Sunucunun .env dosyasında EDITH_OWNER_TOKEN tanımlayıp sunucuyu yeniden başlatın.'
+      : 'Yönetici anahtarı doğrulanamadı.');
+  }
+  const payload = await response.json();
+  if (!payload.session?.csrfToken) throw new Error('Oturum doğrulanamadı.');
+  ownerSession = payload.session;
+  return ownerSession;
+}
+
+export async function signOutOwner(): Promise<void> {
+  const response = await ownerMutationFetch('/api/security/session', { method: 'DELETE' });
+  if (!response.ok) throw new Error('Oturum kapatılamadı.');
+  clearOwnerSessionMemory();
 }
 
 export function clearOwnerSessionMemory(): void {
@@ -41,10 +63,10 @@ export function clearOwnerSessionMemory(): void {
   sessionRequest = null;
 }
 
-export async function primeOwnerSession(): Promise<DesktopOwnerSession | null> {
+export async function primeOwnerSession(): Promise<OwnerSession | null> {
   if (ownerSession?.csrfToken) return ownerSession;
   if (!sessionRequest) {
-    sessionRequest = acquireOwnerSession()
+    sessionRequest = readCurrentSession()
       .then((session) => {
         ownerSession = session;
         return session;
@@ -65,7 +87,7 @@ async function responseCode(response: Response): Promise<string | undefined> {
       : undefined;
 }
 
-function requestWithSession(input: RequestInfo | URL, init: RequestInit, session: DesktopOwnerSession): Promise<Response> {
+function requestWithSession(input: RequestInfo | URL, init: RequestInit, session: OwnerSession): Promise<Response> {
   const headers = new Headers(input instanceof Request ? input.headers : undefined);
   new Headers(init.headers).forEach((value, key) => headers.set(key, value));
   headers.set(CSRF_HEADER, session.csrfToken);
@@ -79,7 +101,7 @@ export async function ownerMutationFetch(input: RequestInfo | URL, init: Request
     throw new OwnerSessionError('owner_session_required', 'Owner mutations are restricted to same-origin API routes.');
   }
 
-  let session: DesktopOwnerSession | null;
+  let session: OwnerSession | null;
   try {
     session = await primeOwnerSession();
   } catch {

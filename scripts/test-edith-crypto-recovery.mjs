@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import express from 'express';
-import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -40,28 +37,37 @@ const close = (server) => new Promise((resolve, reject) => {
 });
 
 async function proxyTests() {
-  const bundle = await build({
-    entryPoints: ['server/routes/crypto.ts'], bundle: true, platform: 'node', format: 'cjs', write: false,
-    packages: 'external', plugins: [{ name: 'isolated-service', setup(builder) {
-      builder.onResolve({ filter: /edith\/cryptoService$/ }, () => ({ path: 'service-fixture', namespace: 'fixture' }));
-      builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: 'export const cryptoService = {};' }));
-    } }],
-  });
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'crypto-proxy-'));
+  process.env.EDITH_TEST_MODE = 'true';
+  process.env.EDITH_TEST_DATA_DIR = temp;
+  process.env.EDITH_CRYPTO_RUNTIME_DATA_DIR = path.join(temp, 'crypto');
+  process.env.EDITH_CRYPTO_SERVICE_URL = 'http://127.0.0.1:5555';
+  process.env.EDITH_OWNER_TOKEN = randomUUID();
+  process.env.EDITH_SECURE_COOKIES = 'false';
+  const { createOwnerSessionRouter } = await import('../server/security/ownerSession.ts');
+  const { createCryptoRouter } = await import('../server/routes/crypto.ts');
+  const realFetch = globalThis.fetch;
   const forwarded = [];
   let bodyAborted = false;
   let responder = () => new Response(JSON.stringify(envelope({ healthy: true })));
-  const module = { exports: {} };
-  vm.runInNewContext(bundle.outputFiles[0].text, {
-    module, exports: module.exports, require: createRequire(import.meta.url),
-    process: { env: { EDITH_CRYPTO_SERVICE_URL: 'http://fixture.invalid:5555' } },
-    AbortController, URL, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 120)), clearTimeout,
-    fetch: async (url, init) => { forwarded.push({ url, init }); return responder(url, init); },
-  });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(new URL(url).origin, process.env.EDITH_CRYPTO_SERVICE_URL);
+    forwarded.push({ url, init });
+    return responder(url, init);
+  };
   const app = express();
-  app.use(express.json());
-  app.use(module.exports.createCryptoRouter());
+  app.use(express.json(), createOwnerSessionRouter(), createCryptoRouter());
   const server = await listen(app);
   const base = `http://127.0.0.1:${server.address().port}`;
+  const session = await realFetch(`${base}/api/security/session`, {
+    method: 'POST', headers: { origin: base, authorization: `Bearer ${process.env.EDITH_OWNER_TOKEN}` },
+  });
+  assert.equal(session.status, 201);
+  const owner = {
+    cookie: session.headers.get('set-cookie').split(';')[0],
+    origin: base, 'x-edith-csrf-token': (await session.json()).session.csrfToken,
+  };
+  const fetch = (url, init = {}) => realFetch(url, { ...init, headers: { ...owner, ...init.headers } });
   try {
     for (const route of paths) {
       for (const clientRequestId of [undefined, 'short', 'bad id value', 'a'.repeat(129)]) {
@@ -166,7 +172,11 @@ async function proxyTests() {
     assert.equal(unknown.errorCode, 'crypto_response_unconfirmed');
     assert.doesNotMatch(JSON.stringify(unknown), /http|TEST_SECRET|serviceUrl/);
     console.log('PASS body timeout, no retry, recovery ID and sanitized errors');
-  } finally { await close(server); }
+  } finally {
+    globalThis.fetch = realFetch;
+    await close(server);
+    await rm(temp, { recursive: true, force: true });
+  }
 }
 
 function readFixture(url, state) {
@@ -190,6 +200,8 @@ function readFixture(url, state) {
       orderBook: { asks: [{ price: 50002, amount: 1 }], bids: [{ price: 50000, amount: 2 }] },
     },
     '/api/crypto/portfolio': { portfolio },
+    '/api/crypto/binance/status': { status: { configured: false, liveEnabled: false, killSwitch: false } },
+    '/api/crypto/binance/markets': { markets: [] },
     '/api/crypto/trades': { trades: state.trades },
     '/api/crypto/decision/latest': { decision: state.decision },
     '/api/crypto/jev/status': { configured: true, available: true, status: 'ready', model: 'fixture-active' },
@@ -206,13 +218,13 @@ async function browserTests() {
   const vite = await createServer({
     configFile: false, cacheDir: path.join(evidence, 'vite-cache'), plugins: [react(), tailwindcss()],
     optimizeDeps: { entries: ['src/components/crypto/CryptoExchangeTerminal.tsx'], include: ['react-dom/client'] },
-    server: { middlewareMode: true, hmr: { server } }, appType: 'custom',
+    envDir: false, server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom',
   });
   const escapedNetwork = [];
   app.use('/api', (req, res) => { escapedNetwork.push(req.url); res.status(500).json({ ok: false }); });
   app.use(vite.middlewares);
   app.get('/', async (_req, res) => res.type('html').send(await vite.transformIndexHtml('/', `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;overflow:auto"><div id="root"></div><script type="module">import React from 'react'; import {createRoot} from 'react-dom/client'; import {CryptoExchangeTerminal} from '/src/components/crypto/CryptoExchangeTerminal.tsx'; import '/src/index.css'; createRoot(document.getElementById('root')).render(React.createElement(CryptoExchangeTerminal));</script></body></html>`)));
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   try {
     for (const legacy of [false, true]) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block', reducedMotion: 'reduce' });
@@ -226,7 +238,11 @@ async function browserTests() {
       await context.route('**/api/**', async (route) => {
         const request = route.request();
         const url = new URL(request.url());
+        if (url.pathname === '/api/security/session') {
+          return route.fulfill({ json: { session: { actor: 'owner', csrfToken: 'synthetic-csrf' } } });
+        }
         if (request.method() === 'POST') {
+          assert.equal(request.headers()['x-edith-csrf-token'], 'synthetic-csrf');
           assert.ok(paths.some((entry) => url.pathname === `/api/crypto/${entry}`));
           const body = request.postDataJSON();
           assert.match(body.clientRequestId, uuid);
@@ -437,7 +453,7 @@ async function browserTests() {
           assert.match(result, /reddedildi/);
           assert.match(result, /risk_rejected/);
           assert.match(result, new RegExp(state.current));
-          const decisionText = await page.locator('[data-panel="Jev Kararı"]').innerText();
+          const decisionText = await page.locator('[data-panel="Jev Sağlığı ve Karar Kaydı"]').innerText();
           assert.match(decisionText, /Risk engeli: risk_rejected/);
           assert.match(decisionText, /fixture-veto/);
           assert.doesNotMatch(decisionText, /Karar demo portföyde uygulandı/);
@@ -453,10 +469,10 @@ async function browserTests() {
       await eventually(async () => {
         for (const name of ['DEMO AL', 'DEMO SAT', 'Run Jev Decision']) assert.equal(await button(name).isDisabled(), true);
         assert.match(await page.getByTestId('crypto-terminal').innerText(), /Eski fiyat/);
-        assert.match(await page.locator('[data-panel="Jev Kararı"]').innerText(), /Karar demo portföyde uygulandı/);
-        assert.match(await page.locator('[data-panel="Jev Kararı"]').innerText(), /demo_trade_linked/);
-        assert.match(await page.locator('[data-panel="Jev Kararı"]').innerText(), /fixture-active/);
-        assert.match(await page.locator('[data-panel="Jev Kararı"]').innerText(), /Karar modeli: fixture/);
+        assert.match(await page.locator('[data-panel="Jev Sağlığı ve Karar Kaydı"]').innerText(), /Karar demo portföyde uygulandı/);
+        assert.match(await page.locator('[data-panel="Jev Sağlığı ve Karar Kaydı"]').innerText(), /demo_trade_linked/);
+        assert.match(await page.locator('[data-panel="Jev Sağlığı ve Karar Kaydı"]').innerText(), /fixture-active/);
+        assert.match(await page.locator('[data-panel="Jev Sağlığı ve Karar Kaydı"]').innerText(), /Karar modeli: fixture/);
         assert.equal(await page.locator('[data-trade-id="demo_trade_linked"]').count(), 1);
       }, 'freshness and decision-trade link');
       for (const width of [390, 1440]) {
